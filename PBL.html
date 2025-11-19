@@ -1,0 +1,651 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>SmartPark Pune — with AI Assistant Panel</title>
+
+  <!-- Tailwind -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Leaflet (mapping) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!-- Firebase (optional) -->
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+
+  <!-- confetti -->
+  <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
+
+  <style>
+    :root { --muted:#6b7280; --green:#16a34a; --red:#dc2626; --accent:#6366f1; }
+    body { font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; background: linear-gradient(180deg,#f8fafc 0%, #eef2ff 60%); -webkit-font-smoothing:antialiased; }
+    .card { background: rgba(255,255,255,0.8); backdrop-filter: blur(6px); border-radius:12px; box-shadow: 0 8px 30px rgba(12,15,30,0.06); padding:16px; }
+    .spot { width:140px; height:92px; border-radius:12px; display:flex; align-items:center; justify-content:center; color:white; cursor:pointer; user-select:none; margin:8px; transition:transform .12s; }
+    .spot:hover { transform: translateY(-6px); }
+    .spot-label { text-align:center; font-weight:700; }
+    #grid { display:flex; flex-wrap:wrap; gap:12px; }
+    #map { width:100%; height:320px; border-radius:10px; overflow:hidden; background:#eef2ff; }
+    /* right AI panel */
+    .ai-panel { height: calc(100vh - 48px); position: sticky; top:24px; display:flex; flex-direction:column; gap:8px; }
+    .ai-header { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px; border-bottom:1px solid rgba(15,23,42,0.04); }
+    .messages { flex:1; overflow:auto; padding:12px; display:flex; flex-direction:column; gap:8px; }
+    .msg { max-width:86%; padding:10px 12px; border-radius:12px; box-shadow: 0 6px 18px rgba(2,6,23,0.06); }
+    .msg.ai { align-self:flex-start; background:linear-gradient(180deg,#fff,#f8fafc); color:#0f172a; }
+    .msg.user { align-self:flex-end; background:linear-gradient(180deg,#6366f1,#06b6d4); color:white; }
+    .ai-suggestions { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
+    .suggestion { padding:6px 10px; background:rgba(99,102,241,0.08); color:var(--accent); border-radius:10px; cursor:pointer; font-size:13px; }
+    .ai-input { display:flex; gap:8px; padding:8px; border-top:1px solid rgba(15,23,42,0.04); }
+    .ai-input input { flex:1; padding:10px 12px; border-radius:10px; border:1px solid #e6e9f2; }
+    .ai-actions { display:flex; gap:8px; }
+    @media (max-width:1100px) { .ai-panel { position:relative; height:auto; } }
+  </style>
+</head>
+<body>
+
+<div class="max-w-7xl mx-auto p-6 grid lg:grid-cols-4 gap-6">
+  <div class="lg:col-span-3 space-y-4">
+    <div class="card">
+      <div class="flex items-center justify-between mb-3">
+        <div>
+          <h1 class="text-xl font-bold">SmartPark <span style="color:var(--accent)">Pune</span></h1>
+          <p class="text-sm text-gray-500">Live bookings • Map sync • AI assistant on the right</p>
+        </div>
+        <div id="auth-status" class="text-sm text-gray-500">Status: Not connected</div>
+      </div>
+
+      <div class="flex items-center justify-between mb-4">
+        <div>
+          <h2 class="text-lg font-semibold">Parking Grid</h2>
+          <p class="text-sm text-gray-500">Click green to book; red = taken.</p>
+        </div>
+        <div class="flex items-center gap-4 text-sm">
+          <div class="flex items-center gap-2"><span style="width:10px;height:10px;background:var(--green);display:inline-block;border-radius:50%"></span> Available</div>
+          <div class="flex items-center gap-2"><span style="width:10px;height:10px;background:var(--red);display:inline-block;border-radius:50%"></span> Booked</div>
+        </div>
+      </div>
+
+      <div id="grid" class="mb-4"></div>
+
+      <div>
+        <h3 class="text-sm font-medium mb-2">Map</h3>
+        <div id="map" class="rounded-lg shadow-sm"></div>
+        <p class="text-xs text-gray-500 mt-2">Markers update live. Click map pin to open booking or view details.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Right AI panel -->
+  <aside class="ai-panel card lg:col-span-1">
+    <div class="ai-header">
+      <div>
+        <div style="font-weight:700">Agnivein — AI Assistant</div>
+        <div style="font-size:12px; color:var(--muted)">Ask availability, book a spot, or get help.</div>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <button id="btn-clear" class="px-3 py-1 rounded bg-gray-100 text-sm">Clear</button>
+        <div id="ai-status" style="font-size:12px; color:var(--muted)">Offline</div>
+      </div>
+    </div>
+
+    <div id="messages" class="messages" aria-live="polite"></div>
+
+    <div style="padding:8px;">
+      <div class="ai-suggestions" id="suggestions">
+        <!-- quick actions injected -->
+      </div>
+      <div class="ai-input mt-2">
+        <input id="ai-input" placeholder="Try: 'Any spots free?' or 'Help me book KP-A-01'"/>
+        <div class="ai-actions">
+          <button id="ai-send" class="px-3 py-2 rounded bg-indigo-600 text-white">Send</button>
+        </div>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<!-- Booking modal (same as before) -->
+<div id="modal" style="display:none; position:fixed; inset:0; align-items:center; justify-content:center; z-index:60;">
+  <div style="position:absolute; inset:0; background:rgba(2,6,23,0.45)"></div>
+  <div style="position:relative; width:420px; max-width:94%; border-radius:12px; background:white; padding:18px; box-shadow:0 20px 60px rgba(5,10,25,0.4)">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px">
+      <div>
+        <div id="modal-title" style="font-weight:700">Book spot</div>
+        <div id="modal-sub" style="font-size:13px; color:#6b7280">Confirm details</div>
+      </div>
+      <button id="modal-close" style="background:transparent; border:none; font-size:18px; cursor:pointer">✕</button>
+    </div>
+    <form id="booking-form">
+      <input id="b-name" placeholder="Your name" required style="width:100%; padding:10px; border-radius:8px; border:1px solid #e5e7eb; margin-bottom:8px"/>
+      <input id="b-phone" placeholder="Phone" required style="width:100%; padding:10px; border-radius:8px; border:1px solid #e5e7eb; margin-bottom:8px"/>
+      <input id="b-vehicle" placeholder="Vehicle number" required style="width:100%; padding:10px; border-radius:8px; border:1px solid #e5e7eb; margin-bottom:12px"/>
+      <div style="display:flex; justify-content:flex-end; gap:8px">
+        <button type="button" id="cancel" style="padding:8px 12px; border-radius:8px; border:1px solid #e5e7eb; background:#f3f4f6">Cancel</button>
+        <button type="submit" style="padding:8px 12px; border-radius:8px; background:#6366f1; color:white">Confirm</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script>
+/* ==================================================
+   CONFIG NOTES:
+   - To enable Firestore: set window.__firebase_config before loading the page.
+   - To enable remote LLM: set window.__initial_auth_token before loading page and adapt sendToGemini().
+   ================================================== */
+
+/* ------------------------
+   Data & state (same spots)
+   ------------------------ */
+const SPOTS = [
+  { id:'KP-A-01', label:'Koregaon Park A-01', lat:18.5315, lng:73.8809, nx:0.3, ny:0.28 },
+  { id:'FC-B-01', label:'FC Road B-01', lat:18.5167, lng:73.8565, nx:0.42, ny:0.35 },
+  { id:'DE-C-01', label:'Deccan C-01', lat:18.5162, lng:73.8551, nx:0.44, ny:0.39 },
+  { id:'MG-D-01', label:'MG Road D-01', lat:18.5184, lng:73.8478, nx:0.5, ny:0.45 },
+  { id:'VN-E-01', label:'Viman Nagar E-01', lat:18.5678, lng:73.9143, nx:0.7, ny:0.2 },
+  { id:'JM-F-01', label:'JM Road F-01', lat:18.5204, lng:73.8567, nx:0.46, ny:0.36 },
+  { id:'PN-G-01', label:'Pune Station G-01', lat:18.5286, lng:73.8762, nx:0.34, ny:0.32 },
+  { id:'BT-H-01', label:'Baner H-01', lat:18.5596, lng:73.7922, nx:0.12, ny:0.48 }
+];
+
+let bookings = {}; // spotId -> booking object
+let firebaseEnabled = false;
+let firestoreDB = null;
+let bookingsColRef = null;
+let localClientId = 'client-' + Math.random().toString(36).slice(2,9);
+
+/* mapping */
+let leafletMap = null;
+let leafletMarkers = {};
+
+/* DOM refs */
+const gridEl = document.getElementById('grid');
+const mapEl = document.getElementById('map');
+const authStatusEl = document.getElementById('auth-status');
+
+/* modal refs */
+const modal = document.getElementById('modal');
+const modalTitle = document.getElementById('modal-title');
+const modalSub = document.getElementById('modal-sub');
+const modalClose = document.getElementById('modal-close');
+const bookingForm = document.getElementById('booking-form');
+const bName = document.getElementById('b-name');
+const bPhone = document.getElementById('b-phone');
+const bVehicle = document.getElementById('b-vehicle');
+const cancelBtn = document.getElementById('cancel');
+
+let currentSpot = null;
+
+/* AI panel refs */
+const messagesEl = document.getElementById('messages');
+const aiInput = document.getElementById('ai-input');
+const aiSend = document.getElementById('ai-send');
+const suggestionsEl = document.getElementById('suggestions');
+const aiStatusEl = document.getElementById('ai-status');
+const btnClear = document.getElementById('btn-clear');
+
+/* ------------------------
+   Utility: render grid
+   ------------------------ */
+function renderGrid() {
+  gridEl.innerHTML = '';
+  SPOTS.forEach(s => {
+    const el = document.createElement('div');
+    el.className = 'spot';
+    el.dataset.id = s.id;
+    el.innerHTML = `<div class="spot-label">${s.label}<div style="font-size:12px; opacity:0.9; margin-top:6px">${s.id}</div></div>`;
+    el.style.background = bookings[s.id] ? 'var(--red)' : 'var(--green)';
+    el.addEventListener('click', () => onSpotClicked(s));
+    gridEl.appendChild(el);
+  });
+}
+
+/* ------------------------
+   Modal and booking functions
+   ------------------------ */
+function openModalFor(spot) {
+  currentSpot = spot;
+  if (bookings[spot.id]) {
+    alert(`${spot.label} is already booked.`);
+    return;
+  }
+  modalTitle.textContent = `Book: ${spot.label}`;
+  modalSub.textContent = `${spot.id} — fill details to confirm`;
+  // prefill if AI-assistant has collected info
+  if (aiCollected && aiCollected.name) bName.value = aiCollected.name || ''; else bName.value = '';
+  if (aiCollected && aiCollected.phone) bPhone.value = aiCollected.phone || ''; else bPhone.value = '';
+  if (aiCollected && aiCollected.vehicle) bVehicle.value = aiCollected.vehicle || ''; else bVehicle.value = '';
+  modal.style.display = 'flex';
+}
+modalClose.addEventListener('click', () => modal.style.display='none');
+cancelBtn.addEventListener('click', () => modal.style.display='none');
+
+bookingForm.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  if (!currentSpot) return;
+  const payload = {
+    spotId: currentSpot.id,
+    userName: bName.value.trim(),
+    userPhone: bPhone.value.trim(),
+    vehicleNumber: bVehicle.value.trim(),
+    clientId: localClientId,
+    createdAt: new Date().toISOString()
+  };
+  // optimistic local update
+  bookings[payload.spotId] = payload;
+  refreshUI();
+
+  // write to Firestore if enabled
+  if (firebaseEnabled && firestoreDB) {
+    try {
+      await firestoreDB.collection('bookings').add({
+        spotId: payload.spotId,
+        userName: payload.userName,
+        userPhone: payload.userPhone,
+        vehicleNumber: payload.vehicleNumber,
+        clientId: payload.clientId,
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+      showAiMessage('Booking saved to Firestore.', 'ai');
+    } catch (err) {
+      console.error('Firestore booking failed', err);
+      showAiMessage('Error saving booking to Firestore; booking kept locally (optimistic).', 'ai');
+    }
+  } else {
+    showAiMessage('Booking confirmed (demo mode).', 'ai');
+  }
+  confetti();
+  modal.style.display = 'none';
+});
+
+/* centralized UI refresh */
+function refreshUI() {
+  renderGrid();
+  updateMapMarkers();
+}
+
+/* on grid click */
+function onSpotClicked(spot) {
+  if (bookings[spot.id]) {
+    showAiMessage(`${spot.label} is already booked.`, 'ai');
+    return;
+  }
+  openModalFor(spot);
+}
+
+/* ------------------------
+   Map init (Leaflet)
+   ------------------------ */
+function initMap() {
+  try {
+    if (!window.L) throw new Error('Leaflet not available');
+    leafletMap = L.map('map', { zoomControl: true }).setView([18.5266,73.8389], 12);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(leafletMap);
+
+    SPOTS.forEach(s => {
+      const mk = L.marker([s.lat, s.lng], { icon: createMarkerIcon(!bookings[s.id]) }).addTo(leafletMap);
+      mk.on('click', () => {
+        if (bookings[s.id]) {
+          const b = bookings[s.id];
+          showAiMessage(`${s.label} is booked by ${b.userName || 'someone'}. Vehicle: ${b.vehicleNumber || '—'}`, 'ai');
+          mk.openPopup();
+        } else {
+          openModalFor(s);
+        }
+      });
+      mk.bindPopup(`<strong>${s.label}</strong><div style="font-size:12px">${s.id}</div>`);
+      leafletMarkers[s.id] = mk;
+    });
+  } catch (err) {
+    console.warn('Leaflet map failed to initialize — map area may be blank or replaced by fallback in earlier version. Error:', err);
+  }
+}
+
+/* create marker icon using svg (green/red) */
+function createMarkerIcon(isAvailable) {
+  const color = isAvailable ? '#16a34a' : '#dc2626';
+  return L.divIcon({
+    html: `<svg width="28" height="36" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12 2C8.1 2 5 5.1 5 9c0 5.2 7 13 7 13s7-7.8 7-13c0-3.9-3.1-7-7-7z" fill="${color}" stroke="white" stroke-width="1.2"/></svg>`,
+    className: '',
+    iconSize: [28,36],
+    iconAnchor: [14,36]
+  });
+}
+
+/* update marker colors */
+function updateMapMarkers() {
+  if (!leafletMap) return;
+  SPOTS.forEach(s => {
+    const mk = leafletMarkers[s.id];
+    if (!mk) return;
+    mk.setIcon(createMarkerIcon(!bookings[s.id]));
+    // update popup details if booked
+    if (bookings[s.id]) {
+      mk.bindPopup(`<strong>${s.label}</strong><div style="font-size:12px">${s.id}</div><div style="font-size:12px">Booked by: ${escapeHtml(bookings[s.id].userName || '—')}</div>`);
+    } else {
+      mk.bindPopup(`<strong>${s.label}</strong><div style="font-size:12px">${s.id}</div>`);
+    }
+  });
+}
+
+/* helper */
+function escapeHtml(s='') { return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+/* ------------------------
+   Firestore init (optional)
+   ------------------------ */
+async function initFirebaseIfConfigured() {
+  try {
+    if (!window.__firebase_config) {
+      firebaseEnabled = false;
+      document.getElementById('auth-status').textContent = 'Status: Demo (no Firebase)';
+      return;
+    }
+    firebase.initializeApp(window.__firebase_config);
+    await firebase.auth().signInAnonymously();
+    document.getElementById('auth-status').textContent = 'Status: Connected (anonymous)';
+    firebaseEnabled = true;
+    firestoreDB = firebase.firestore();
+    bookingsColRef = firestoreDB.collection('bookings');
+
+    bookingsColRef.onSnapshot(snapshot => {
+      bookings = {};
+      snapshot.forEach(doc => {
+        const d = doc.data();
+        if (d && d.spotId) bookings[d.spotId] = { id: doc.id, ...d };
+      });
+      refreshUI();
+    }, err => {
+      console.error('onSnapshot error', err);
+    });
+  } catch (err) {
+    console.error('Firebase init failed', err);
+    firebaseEnabled = false;
+    document.getElementById('auth-status').textContent = 'Status: Firebase init failed';
+  }
+}
+
+/* ------------------------
+   AI Assistant
+   - hybrid: use remote LLM if token present otherwise local rule-based
+   - collects name/phone/vehicle
+   - can execute bookings directly with `bookFromAI(spotId)`
+   ------------------------ */
+let aiCollected = null; // {name,phone,vehicle}
+let aiExpecting = null; // 'name'|'phone'|'vehicle' or null
+
+function showAiMessage(text, who='ai') {
+  const div = document.createElement('div');
+  div.className = 'msg ' + (who === 'user' ? 'user' : 'ai');
+  div.innerText = text;
+  messagesEl.appendChild(div);
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+}
+
+function setAiStatus(text) { aiStatusEl.textContent = text; }
+
+/* Quick suggestions (populated) */
+function renderSuggestions() {
+  suggestionsEl.innerHTML = '';
+  const items = [
+    'Any spots free?',
+    'Which spots are free near Koregaon Park?',
+    'Is KP-A-01 available?',
+    'Help me book a spot',
+    'Show bookings'
+  ];
+  items.forEach(it => {
+    const b = document.createElement('div');
+    b.className = 'suggestion';
+    b.innerText = it;
+    b.addEventListener('click', () => {
+      aiInput.value = it;
+      handleAiInput(it);
+    });
+    suggestionsEl.appendChild(b);
+  });
+}
+
+/* handle user's textual input to AI */
+aiSend.addEventListener('click', () => handleAiInput(aiInput.value.trim()));
+aiInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); handleAiInput(aiInput.value.trim()); }});
+btnClear.addEventListener('click', () => { messagesEl.innerHTML = ''; aiCollected = null; aiExpecting = null; showAiMessage('Cleared chat.'); });
+
+async function handleAiInput(text) {
+  if (!text) return;
+  showAiMessage(text, 'user');
+  aiInput.value = '';
+  // If currently collecting fields step-by-step:
+  if (aiExpecting) {
+    handleAiCollection(text);
+    return;
+  }
+  // Intent detection (simple)
+  const q = text.toLowerCase();
+
+  // "help book" -> start collection
+  if (q.includes('help') && q.includes('book')) {
+    aiExpecting = 'name';
+    aiCollected = {};
+    setAiStatus('Collecting details...');
+    showAiMessage('Sure — let me collect your details. What is your full name?');
+    return;
+  }
+
+  // Direct booking: "book KP-A-01" or "book spot KP-A-01"
+  const bookMatch = q.match(/book\s+([a-z0-9\-]+)|(book\s+spot\s+([a-z0-9\-]+))/i);
+  if (q.startsWith('book ') || q.includes('book spot')) {
+    // try to extract spot id
+    const id = extractSpotId(text);
+    if (id) {
+      // if we already have collected info, proceed to book
+      if (aiCollected && aiCollected.name && aiCollected.phone && aiCollected.vehicle) {
+        showAiMessage(`Okay — booking ${id} for ${aiCollected.name}...`);
+        await bookFromAI(id, aiCollected);
+        return;
+      } else {
+        // ask for details
+        aiExpecting = 'name';
+        aiCollected = {};
+        showAiMessage(`I'll book ${id}. First — what's your full name?`);
+        // stash intent to target id
+        aiTargetSpot = id;
+        return;
+      }
+    }
+  }
+
+  // Check availability
+  if (q.includes('available') || q.includes('free') || q.includes('spots free')) {
+    const free = SPOTS.filter(s => !bookings[s.id]).length;
+    showAiMessage(`There are ${free} free spot(s) right now.`);
+    // show a quick listing of first few available
+    const avail = SPOTS.filter(s => !bookings[s.id]).slice(0,6).map(s => `${s.id} (${s.label})`);
+    if (avail.length) showAiMessage('Available spots: ' + avail.join(', '));
+    return;
+  }
+
+  // Specific spot check (by id or label)
+  const matchSpot = SPOTS.find(s => text.toLowerCase().includes(s.id.toLowerCase()) || text.toLowerCase().includes(s.label.toLowerCase()));
+  if (matchSpot) {
+    if (bookings[matchSpot.id]) {
+      const b = bookings[matchSpot.id];
+      showAiMessage(`${matchSpot.label} (${matchSpot.id}) is currently booked by ${b.userName || 'someone'}.`);
+    } else {
+      showAiMessage(`${matchSpot.label} (${matchSpot.id}) is available. Would you like me to book it? (say 'Help me book' or 'Book ${matchSpot.id}')`);
+    }
+    return;
+  }
+
+  // "show bookings"
+  if (q.includes('show') && q.includes('book')) {
+    const arr = Object.values(bookings).map(b => `${b.spotId}: ${b.userName || '—'} (${b.vehicleNumber || '—'})`);
+    if (!arr.length) showAiMessage('No bookings yet.');
+    else showAiMessage('Bookings:\n' + arr.join('\n'));
+    return;
+  }
+
+  // If user mentioned a spot id like "KP-A-01" anywhere, react accordingly
+  const idMention = extractSpotId(text);
+  if (idMention) {
+    const s = SPOTS.find(x => x.id === idMention);
+    if (s) {
+      if (bookings[s.id]) showAiMessage(`${s.label} is booked by ${bookings[s.id].userName || 'someone'}.`);
+      else showAiMessage(`${s.label} is available.`);
+      return;
+    }
+  }
+
+  // Otherwise: try LLM if token present
+  if (window.__initial_auth_token) {
+    setAiStatus('Calling LLM...');
+    try {
+      const aiReply = await sendToGemini(text);
+      setAiStatus('LLM: ready');
+      showAiMessage(aiReply, 'ai');
+    } catch (err) {
+      console.error('LLM error', err);
+      setAiStatus('LLM error');
+      showAiMessage("AI service error — I can still check availability and help book using local assistant.");
+    }
+    return;
+  }
+
+  // Fallback generic reply
+  showAiMessage("I can: check availability, book a spot, or collect booking details.\nTry: 'Any spots free?' or 'Help me book'.");
+}
+
+/* helper: extract spot id patterns like KP-A-01 */
+function extractSpotId(text) {
+  const m = text.match(/\b[A-Z]{1,3}-[A-Z]-\d{2}\b/i) || text.match(/\b[A-Z]{1,3}-[A-Z]-\d\b/i);
+  return m ? m[0].toUpperCase() : null;
+}
+
+/* Collection flow (name, phone, vehicle) */
+let aiTargetSpot = null; // spot id to target after collection (optional)
+function handleAiCollection(text) {
+  if (!aiExpecting) return;
+  if (aiExpecting === 'name') {
+    aiCollected = aiCollected || {};
+    aiCollected.name = text.trim();
+    aiExpecting = 'phone';
+    showAiMessage('Thanks. Now please provide your phone number.');
+    return;
+  }
+  if (aiExpecting === 'phone') {
+    aiCollected.phone = text.trim();
+    aiExpecting = 'vehicle';
+    showAiMessage("Got it. Lastly — what's your vehicle number (e.g., MH-12-AB-1234)?");
+    return;
+  }
+  if (aiExpecting === 'vehicle') {
+    aiCollected.vehicle = text.trim();
+    aiExpecting = null;
+    setAiStatus('Collected details');
+    showAiMessage(`Great — I have your details: ${aiCollected.name}, ${aiCollected.phone}, ${aiCollected.vehicle}.`);
+    if (aiTargetSpot) {
+      const id = aiTargetSpot; aiTargetSpot = null;
+      showAiMessage(`Booking ${id} now for ${aiCollected.name}...`);
+      bookFromAI(id, aiCollected);
+    } else {
+      showAiMessage('Click any green spot in the grid or tell me "Book KP-A-01" to confirm booking.');
+    }
+    return;
+  }
+}
+
+/* Book programmatically from AI */
+async function bookFromAI(spotId, details) {
+  const s = SPOTS.find(x => x.id === spotId);
+  if (!s) { showAiMessage(`Spot ${spotId} not found.`); return; }
+  if (bookings[spotId]) { showAiMessage(`${s.label} is already booked.`); return; }
+
+  // optimistic
+  bookings[spotId] = {
+    spotId,
+    userName: details.name,
+    userPhone: details.phone,
+    vehicleNumber: details.vehicle,
+    clientId: localClientId,
+    createdAt: new Date().toISOString()
+  };
+  refreshUI();
+
+  // write to Firestore if available
+  if (firebaseEnabled && firestoreDB) {
+    try {
+      await firestoreDB.collection('bookings').add({
+        spotId, userName: details.name, userPhone: details.phone, vehicleNumber: details.vehicle,
+        clientId: localClientId, createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+      showAiMessage(`Booking for ${spotId} saved to Firestore. You're done!`);
+    } catch (err) {
+      console.error('Firestore write failed', err);
+      showAiMessage(`Booked ${spotId} locally but failed to persist to Firestore. See console.`);
+    }
+  } else {
+    showAiMessage(`Booked ${spotId} (demo mode).`);
+  }
+  confetti();
+}
+
+/* ------------------------
+   sendToGemini placeholder (LLM)
+   - Replace endpoint & parsing with your provider's API.
+   - Requires window.__initial_auth_token to be set.
+   ------------------------ */
+async function sendToGemini(prompt) {
+  const token = window.__initial_auth_token;
+  if (!token) throw new Error('No auth token provided (set window.__initial_auth_token)');
+  // WARNING: this is a generic template for OpenAI-like Responses API. Adapt as needed.
+  const availability = SPOTS.map(s => ({ id: s.id, label: s.label, free: !bookings[s.id] }));
+  const body = {
+    model: "gemini-2.5-flash-preview-09-2025",
+    input: `${prompt}\n\nContext: ${JSON.stringify(availability)}`
+  };
+  const res = await fetch('https://api.openai.com/v1/responses', {
+    method: 'POST',
+    headers: { 'Content-Type':'application/json', 'Authorization': `Bearer ${token}` },
+    body: JSON.stringify(body)
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error('LLM error: ' + txt);
+  }
+  const data = await res.json();
+  // Simple parsing — adapt to your provider's response format
+  if (data.output && data.output[0] && data.output[0].content) {
+    const parts = data.output[0].content.filter(c => c.type === 'output_text').map(c => c.text);
+    return parts.join('\n') || data.output_text || JSON.stringify(data);
+  }
+  return data.output_text || JSON.stringify(data);
+}
+
+/* ------------------------
+   small helper confetti
+   ------------------------ */
+function confetti() {
+  try { window.confetti && window.confetti({ particleCount: 40, spread: 60, origin: { y: 0.6 } }); } catch(e){ }
+}
+
+/* ------------------------
+   init: render, map, firebase, su++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++ggestions
+   ------------------------ */
+renderGrid();
+try { initMap(); } catch(e){ console.warn('Map init error', e); }
+initFirebaseIfConfigured();
+renderSuggestions();
+setAiStatus(window.__initial_auth_token ? 'LLM enabled' : 'Local AI mode');
+
+/* small defensive update loop to keep marker visuals synced */
+setInterval(() => {
+  renderGrid();
+  updateMapMarkers();
+}, 2500);
+
+</script>
+</body>
+</html>
